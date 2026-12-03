@@ -1,0 +1,175 @@
+/*
+Purpose: Logistic regression for multiply imputed data; outputs results for categorial exposure, continuous exposure, and p for trend
+Inputs: 
+	dat=data set
+	qexp= quantile of exposure (lowest quantile = 1)
+	trend = median values of quantiles for test for trend
+	log2_exp = log2 transformed exposure
+	catvar = categorical confounders
+	contvar = continuous confounders
+	sub = label for analysis
+
+*/
+
+options nofmterr; 
+
+%Macro ortab(dat=, qexp=, trend=, log2_exp = , catvar=, contvar= , sub=, print="F");
+
+/*******************************************************/
+/*Logistic regression for categorical exposure*/
+proc genmod data=&dat; 	
+	class &qexp(ref='1') &catvar;
+	model caco(event='1')= &qexp &catvar &contvar
+		/dist=bin link=logit; 
+	by _imputation_;
+	ods output ParameterEstimates=parms;
+run;
+
+/*Combine results accross imputation*/
+proc mianalyze parms(classvar=LEVEL)=parms;
+	class &qexp;
+	modeleffects &qexp;
+	ods output ParameterEstimates=mi_pool1;
+run;
+
+/*Obtain case/non-case numbers for each quantile*/
+proc freq data = &dat;
+	where _imputation_ = 1;
+	tables caco*&qexp/norow nocol nopercent out=n1;
+run;
+
+proc sort data = n1; by &qexp; run;
+
+proc transpose data = n1 out= n2 prefix=caco_;
+	id caco;
+	var count;
+	by &qexp;
+run;
+
+data n3;
+	set n2;
+	cohort = 0;
+	quant = &qexp;
+	keep cohort quant caco_1 caco_0;
+run;
+
+/*Format multiply-imputed results*/
+data mi_pool;
+	set  mi_pool1;
+
+		cohort = 0;
+
+		quant=.;
+		quant= &qexp;
+		or = round(exp(Estimate),0.01);
+		lcl = round(exp(LCLMean),0.01);
+		ucl = round(exp(UCLMean),0.01);
+		text_out = cat(or," (",lcl,"-",ucl,")");
+
+		if quant = 1 then text_out = "1.00 (ref)";
+
+	keep quant or lcl ucl text_out cohort;
+run;
+
+/*Merge sample size dataset with logistic regression results*/
+data res1_pool;
+	merge mi_pool n3;
+	by quant;
+run;
+
+
+/*******************************************************/
+/*Continuous analyses for log 2 transformed exposure*/
+proc genmod data=&dat; 	
+	class  &catvar;
+	model caco(event='1')= &log2_exp &catvar &contvar
+		/dist=bin link=logit; 
+	by _imputation_;
+	ods output ParameterEstimates=log2_parms;
+run;
+
+proc mianalyze parms(classvar=LEVEL)=log2_parms;
+	modeleffects &log2_exp;
+	ods output ParameterEstimates=log2_mi_pool1;
+run;
+
+/*Case and non-case numbers*/
+proc freq data = &dat;
+	where _imputation_ = 1;
+	tables caco/norow nocol nopercent out=cont_n1;
+run;
+
+proc transpose data = cont_n1 out= cont_n2 prefix=caco_;
+	id caco;
+	var count;
+run;
+
+data cont_n3;
+	set cont_n2;
+	cohort = 0;
+	quant = 5;
+	keep cohort quant caco_1 caco_0;
+run;
+
+/*Format logistic regression results*/
+data log2_mi_pool;
+	set  log2_mi_pool1;
+
+		cohort = 0;
+
+		quant=5;
+		
+		or = round(exp(Estimate),0.01);
+		lcl = round(exp(LCLMean),0.01);
+		ucl = round(exp(UCLMean),0.01);
+		text_out = cat(or," (",lcl,"-",ucl,")");
+
+
+	keep quant or lcl ucl text_out cohort;
+run;
+
+/*Combine logistic regression and sample size results*/
+data res2_pool;
+	merge log2_mi_pool cont_n3;
+	by quant;
+run;
+
+/*******************************************************/
+/Analyses for p trend*/
+proc genmod data=&dat; 	
+	class  &catvar;
+	model caco(event='1')= &trend &catvar &contvar
+		/dist=bin link=logit; 
+	by _imputation_;
+	ods output ParameterEstimates=trend_parms;
+run;
+
+proc mianalyze parms(classvar=LEVEL)=trend_parms;
+	modeleffects &trend;
+	ods output ParameterEstimates=trend_mi;
+run;
+
+data ptrend_pool;
+	set trend_mi;
+	ptrend = probt;	
+	cohort = 0;
+	keep cohort ptrend;
+run;
+
+/*******************************************************/
+/*Stack the regression outputs*/
+data res_pool_reg;
+	set res1_pool res2_pool;
+run;
+
+/*Output labelled results*/
+data &sub._pool;
+	merge res_pool_reg ptrend_pool;
+	by cohort;
+	subset = "&sub.";
+run;
+
+
+%mend;
+
+
